@@ -35,3 +35,9 @@ args = ["--locked"]
 
 [tool.setuptools.package-data]
 hiob_data = ["ownership_manifest.yaml"]
+
+[[tool.setuptools-rust.ext-modules]]
+target = "hiob_data.ownership_ssot"
+binding = "PyO3"
+features = ["python"]
+args = ["--locked"]
