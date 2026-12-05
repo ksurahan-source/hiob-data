@@ -76,6 +76,7 @@ mod bindings {
     }
     #[pymodule]
     fn ownership(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        crate::governor::register(m)?;
         let py = m.py();
         m.add("EXCLUSIVE_TABLES", POLICY.exclusive.clone())?;
         let shared = PyDict::new(py);
@@ -153,3 +154,6 @@ pub mod manifest;
 
 #[cfg(feature = "python")]
 mod query;
+
+#[cfg(feature = "python")]
+mod governor;

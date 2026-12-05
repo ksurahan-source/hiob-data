@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import os
 from typing import Any, Optional
-from datetime import datetime, timezone
 
 from .ownership import (
+    DataGovernor as _NativeGovernor, BindingError, OwnershipError,
     execute_scoped, execute_write, write_operation, can_write, normalize_track, BEAT_BOUND_TRACKS, AUDIO_TRACKS,
     CREATE_ONLY_TABLES,
     is_governed_table, TENANCY_TABLES,
@@ -34,23 +34,7 @@ def _workspace_for_write(op: str, payload: dict, match: Optional[dict]) -> Any:
     return (source or {}).get("workspace_id")
 
 
-class OwnershipError(PermissionError):
-    """행성이 권한 없는 테이블/연산을 write하려 함."""
-
-
-class BindingError(ValueError):
-    """beat_index 결박 위반 (P1 음소거 위험)."""
-
-
-class DataGovernor:
-    def __init__(self, client: Any):
-        self._c = client
-
-    # ── 권한 게이트 ──
-    def _assert(self, table: str, op: str, planet: str) -> None:
-        if not can_write(table, op, planet):
-            raise OwnershipError(f"{planet}는 {table}.{op} 권한 없음 (소유권 위반)")
-
+class DataGovernor(_NativeGovernor):
     def _assert_delete_permission(self, table: str, planet: str) -> None:
         if table in CREATE_ONLY_TABLES:
             self._assert(table, "delete", planet)
@@ -173,55 +157,6 @@ class DataGovernor:
         )
 
     # ── run ──
-    def create_run(self, planet: str, fields: dict) -> dict:
-        self._assert("run", "create", planet)
-        return self._c.table("run").insert(fields).execute().data[0]
-
-    def update_run_status(self, planet: str, run_id: str, status: str, **extra) -> dict:
-        self._assert("run", "update", planet)
-        payload = {"script_status": status, **extra}
-        return self._c.table("run").update(payload).eq("id", run_id).execute().data
-
-    # ── slot (beat 결박 앵커; atropos가 생성, 미디어 행성이 채움) ──
-    def create_slot(self, planet: str, run_id: str, track: str,
-                    beat_index: Optional[int], **fields) -> dict:
-        """timeline 슬롯 생성 = atropos만(스캐폴드). ★ P1: beat 결박 트랙 beat_index 필수."""
-        self._assert("slot", "create", planet)
-        track = normalize_track(track)
-        if track in BEAT_BOUND_TRACKS and beat_index is None:
-            raise BindingError(f"{track} slot에 beat_index 없음 (P1 음소거 위험)")
-        payload = {"run_id": run_id, "track": track, "beat_index": beat_index, **fields}
-        return self._c.table("slot").insert(payload).execute().data[0]
-
-    def fill_slot(self, planet: str, slot_id: str, artifact_id: str) -> dict:
-        """슬롯에 산출 artifact 결박 = 미디어 행성(athena/orpheus/apollo)."""
-        self._assert("slot", "update", planet)
-        return self._c.table("slot").update({"current_artifact_id": artifact_id}).eq("id", slot_id).execute().data
-
-    # ── hook (훅 생성 = ares 전용) ──
-    def write_hook(self, planet: str, **fields) -> dict:
-        """hook row insert. ares 전용. target column이 없는 구 스키마 fallback 포함."""
-        self._assert("hook", "create", planet)
-        payload = dict(fields)
-        try:
-            return self._c.table("hook").insert(payload).execute().data[0]
-        except Exception as exc:
-            exc_str = str(exc).lower()
-            target = payload.pop("target", None)
-            if target is None or ("column" not in exc_str and "does not exist" not in exc_str):
-                raise
-            try:
-                return {**self._c.table("hook").insert(payload).execute().data[0], "target": target}
-            except Exception as inner:
-                raise inner
-
-    # ── clip (타임라인 클립 생성 = atropos 전용) ──
-    def create_clip(self, planet: str, track_id: str, **fields) -> dict:
-        """clip row insert. atropos 전용."""
-        self._assert("clip", "create", planet)
-        payload = {"track_id": track_id, **fields}
-        return self._c.table("clip").insert(payload).execute().data[0]
-
     def update_clip(self, planet: str, clip_id: str, **fields) -> Any:
         """clip row update by id. athena|orpheus|apollo|atropos.
 
@@ -231,35 +166,6 @@ class DataGovernor:
             raise ValueError("clip_id 필수")
         return self.write("clip", "update", planet, dict(fields), match={"id": clip_id})
 
-    def create_timeline(self, planet: str, **fields) -> dict:
-        """timeline insert = atropos 전용 (variant clone 등)."""
-        self._assert("timeline", "create", planet)
-        data = self._c.table("timeline").insert(fields).execute().data or []
-        if not data:
-            raise RuntimeError("timeline insert 빈 응답")
-        return data[0]
-
-    def create_timeline_track(self, planet: str, timeline_id: str, **fields) -> dict:
-        """timeline_track insert = atropos 전용."""
-        self._assert("timeline_track", "create", planet)
-        payload = {"timeline_id": timeline_id, **fields}
-        data = self._c.table("timeline_track").insert(payload).execute().data or []
-        if not data:
-            raise RuntimeError("timeline_track insert 빈 응답")
-        return data[0]
-
-    # ── artifact (미디어/오디오 실파일) ──
-    def write_artifact(self, planet: str, run_id: str, slot_id: Optional[str], **fields) -> dict:
-        """artifact insert. slot_id=None 허용 (run-level artifact, e.g. beat_plan)."""
-        self._assert("artifact", "create", planet)
-        base = {"run_id": run_id,
-                "attributes": {**(fields.pop("attributes", {}) or {}), "owner_planet": planet},
-                **fields}
-        if slot_id is not None:
-            base["slot_id"] = slot_id
-        return self._c.table("artifact").insert(base).execute().data[0]
-
-    # ── 오디오 결박 편의 (P1 봉쇄의 핵심) ──
     def write_audio(self, planet: str, run_id: str, track: str, beat_index: Optional[int],
                     slot_id: str, storage_key: str, *, duration_ms: Optional[int] = None, **attrs) -> dict:
         """voice/sfx → beat 결박 강제(P1) + artifact 생성 + 슬롯 채움.
@@ -318,48 +224,6 @@ class DataGovernor:
             payload["workspace_id"] = workspace_id
         return self._c.table("capi_sent_events").insert(payload).execute().data[0]
 
-    def write_consent_log(self, planet: str, workspace_id: str,
-                         user_id: str, consent_type: str, granted: bool, **fields) -> dict:
-        """hermes만 → consent_log write. PIPA 동의 기록.
-
-        Args:
-            planet: "hermes" only
-            workspace_id: 워크스페이스 ID (Phase 1.0 tenancy)
-            user_id: 동의 대상자 ID
-            consent_type: "overseas_transfer", "marketing", "analytics", ...
-            granted: True/False (동의 여부)
-        """
-        self._assert("consent_log", "create", planet)
-        payload = {
-            "workspace_id": workspace_id,
-            "user_id": user_id,
-            "consent_type": consent_type,
-            "granted": granted,
-            "recorded_at": datetime.now(timezone.utc).isoformat(),
-            **fields
-        }
-        return self._c.table("consent_log").insert(payload).execute().data[0]
-
-    def write_meta_ad_account(self, planet: str, workspace_id: str,
-                              account_id: str, system_user_id: str, **fields) -> dict:
-        """hermes만 → meta_ad_accounts write. 광고 계정 레지스트리(다중테넌트).
-
-        Args:
-            planet: "hermes" only
-            workspace_id: 테넌트 격리
-            account_id: Meta 광고계정 ID
-            system_user_id: Meta SystemUser ID (예: 61589513995813)
-        """
-        self._assert("meta_ad_accounts", "create", planet)
-        payload = {
-            "workspace_id": workspace_id,
-            "account_id": account_id,
-            "system_user_id": system_user_id,
-            **fields
-        }
-        return self._c.table("meta_ad_accounts").insert(payload).execute().data[0]
-
-    # ── brand_voice_chunk 거버넌스 (테넌시 격리) ──
     def write_brand_voice_chunk(self, planet: str, workspace: str,
                                 source_kind: str, source_ref: str,
                                 chunk_index: int, text: str, embedding: list[float],
