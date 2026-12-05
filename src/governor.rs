@@ -8,6 +8,23 @@ use pyo3::{
 create_exception!(hiob_data, OwnershipError, PyPermissionError);
 create_exception!(hiob_data, BindingError, PyValueError);
 
+fn authorize_brand(planet: &str, workspace: &Bound<'_, PyAny>) -> PyResult<()> {
+    authorize("brand_voice_chunk", "create", planet)?;
+    if !workspace
+        .extract::<String>()
+        .ok()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return Err(BindingError::new_err(
+            "workspace_id 필수 — brand_voice_chunk 테넌티 격리 위반(cross-tenant 독 방지)",
+        ));
+    }
+    Ok(())
+}
+fn tenancy_strict() -> bool {
+    std::env::var("HIOB_TENANCY_STRICT")
+        .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
 fn authorize(table: &str, op: &str, planet: &str) -> PyResult<()> {
     if POLICY.permits(table, op, planet) {
         Ok(())
@@ -28,7 +45,48 @@ pub struct DataGovernor {
     #[pyo3(get, name = "_c")]
     client: Py<PyAny>,
 }
+fn nonempty(dict: Option<&Bound<'_, PyDict>>) -> bool {
+    dict.is_some_and(|d| !d.is_empty())
+}
 impl DataGovernor {
+    fn workspace_filter(
+        &self,
+        py: Python<'_>,
+        planet: &str,
+        table: &str,
+        source: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        let workspace = source
+            .map(|d| d.get_item("workspace_id"))
+            .transpose()?
+            .flatten()
+            .unwrap_or_else(|| py.None().into_bound(py));
+        self.assert_workspace_access(py, planet, &workspace, table)
+    }
+    fn update_id<'py>(
+        &self,
+        py: Python<'py>,
+        table: &str,
+        planet: &str,
+        id: &Bound<'py, PyAny>,
+        fields: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        if !id.is_truthy()? {
+            return Err(PyValueError::new_err(format!("{table}_id 필수")));
+        }
+        let filters = PyDict::new(py);
+        filters.set_item("id", id)?;
+        self.write(
+            py,
+            table,
+            Some("update"),
+            planet,
+            &fields_copy(py, fields)?,
+            Some(&filters),
+            None,
+        )
+    }
+
     fn insert<'py>(
         &self,
         py: Python<'py>,
@@ -277,9 +335,351 @@ impl DataGovernor {
             }
         }
     }
+    fn assert_workspace_access(
+        &self,
+        py: Python<'_>,
+        planet: &str,
+        workspace_id: &Bound<'_, PyAny>,
+        table: &str,
+    ) -> PyResult<()> {
+        let _ = planet;
+        if !POLICY.tenancy_required.contains_key(table)
+            && !POLICY.tenancy_strict.contains_key(table)
+        {
+            return Ok(());
+        }
+        if workspace_id
+            .extract::<String>()
+            .ok()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            return Ok(());
+        }
+        if tenancy_strict() || POLICY.create_only.contains_key(table) {
+            return Err(BindingError::new_err(format!("[TENANCY_STRICT] {table}에 workspace_id 필수 — cross-tenant write 차단(fail-closed).")));
+        }
+        py.import("warnings")?.call_method1(
+            "warn",
+            (format!(
+                "[Phase 1 준비] {table}에 workspace_id 필수(현재 경고만)"
+            ),),
+        )?;
+        Ok(())
+    }
+    #[pyo3(signature=(planet,run_id,workspace_id=None,**fields))]
+    fn write_reel_metric<'py>(
+        &self,
+        py: Python<'py>,
+        planet: &str,
+        run_id: &Bound<'py, PyAny>,
+        workspace_id: Option<&Bound<'py, PyAny>>,
+        fields: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        authorize("reel_metrics", "create", planet)?;
+        let none = py.None().into_bound(py);
+        let workspace_id = workspace_id.unwrap_or(&none);
+        self.assert_workspace_access(py, planet, workspace_id, "reel_metrics")?;
+        let row = fields_copy(py, fields)?;
+        row.set_item("workspace_id", workspace_id)?;
+        row.set_item("run_id", run_id)?;
+        self.insert(py, "reel_metrics", &row)?.get_item(0)
+    }
+    #[pyo3(signature=(planet,workspace_id,pipa_consent,**fields))]
+    fn write_capi_event<'py>(
+        &self,
+        py: Python<'py>,
+        planet: &str,
+        workspace_id: &Bound<'py, PyAny>,
+        pipa_consent: &Bound<'py, PyAny>,
+        fields: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        authorize("capi_sent_events", "create", planet)?;
+        if !pipa_consent.is_truthy()? {
+            return Err(BindingError::new_err(
+                "PIPA §17 동의 없음 — CAPI 이벤트 전송 불가(법규 위반)",
+            ));
+        }
+        self.assert_workspace_access(py, planet, workspace_id, "capi_sent_events")?;
+        let row = fields_copy(py, fields)?;
+        row.set_item("pipa_consent", pipa_consent)?;
+        if !workspace_id.is_none() {
+            row.set_item("workspace_id", workspace_id)?;
+        }
+        self.insert(py, "capi_sent_events", &row)?.get_item(0)
+    }
+    #[pyo3(signature=(planet,rows,on_conflict="brand_slug,run_id,source,metric_date,utm_content"))]
+    fn upsert_reel_metrics<'py>(
+        &self,
+        py: Python<'py>,
+        planet: &str,
+        rows: &Bound<'py, pyo3::types::PyList>,
+        on_conflict: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        authorize("reel_metrics", "create", planet)?;
+        if rows.is_empty() {
+            return Ok(pyo3::types::PyList::empty(py).into_any());
+        }
+        if tenancy_strict() {
+            for row in rows.iter() {
+                self.assert_workspace_access(
+                    py,
+                    planet,
+                    &row.call_method1("get", ("workspace_id",))?,
+                    "reel_metrics",
+                )?;
+            }
+        }
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("on_conflict", on_conflict)?;
+        let data = self
+            .client
+            .bind(py)
+            .call_method1("table", ("reel_metrics",))?
+            .call_method("upsert", (rows,), Some(&kwargs))?
+            .call_method0("execute")?
+            .getattr("data")?;
+        Ok(if data.is_truthy()? {
+            data
+        } else {
+            rows.clone().into_any()
+        })
+    }
+    #[pyo3(signature=(planet,workspace,source_kind,source_ref,chunk_index,text,embedding,**fields))]
+    #[allow(clippy::too_many_arguments)]
+    fn write_brand_voice_chunk<'py>(
+        &self,
+        py: Python<'py>,
+        planet: &str,
+        workspace: &Bound<'py, PyAny>,
+        source_kind: &Bound<'py, PyAny>,
+        source_ref: &Bound<'py, PyAny>,
+        chunk_index: &Bound<'py, PyAny>,
+        text: &str,
+        embedding: &Bound<'py, PyAny>,
+        fields: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        authorize_brand(planet, workspace)?;
+        let row = fields_copy(py, fields)?;
+        row.set_item("workspace", workspace)?;
+        row.set_item("source_kind", source_kind)?;
+        row.set_item("source_ref", source_ref)?;
+        row.set_item("chunk_index", chunk_index)?;
+        row.set_item("text", text.chars().take(4000).collect::<String>())?;
+        row.set_item("embedding", embedding)?;
+        self.insert(py, "brand_voice_chunk", &row)?.get_item(0)
+    }
+    fn write_brand_voice_chunks<'py>(
+        &self,
+        py: Python<'py>,
+        planet: &str,
+        workspace: &Bound<'py, PyAny>,
+        rows: &Bound<'py, pyo3::types::PyList>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        authorize_brand(planet, workspace)?;
+        let enriched = pyo3::types::PyList::empty(py);
+        if rows.is_empty() {
+            return Ok(enriched.into_any());
+        }
+        for row in rows.iter() {
+            let item = row.cast::<PyDict>()?.copy()?;
+            let text = item
+                .get_item("text")?
+                .map(|v| v.extract::<String>())
+                .transpose()?
+                .unwrap_or_default();
+            item.set_item("text", text.chars().take(4000).collect::<String>())?;
+            item.set_item("workspace", workspace)?;
+            enriched.append(item)?;
+        }
+        let kw = PyDict::new(py);
+        kw.set_item(
+            "on_conflict",
+            "workspace,source_kind,source_ref,chunk_index",
+        )?;
+        let data = self
+            .client
+            .bind(py)
+            .call_method1("table", ("brand_voice_chunk",))?
+            .call_method("upsert", (&enriched,), Some(&kw))?
+            .call_method0("execute")?
+            .getattr("data")?;
+        Ok(if data.is_truthy()? {
+            data
+        } else {
+            enriched.into_any()
+        })
+    }
+    #[pyo3(signature=(planet,run_id,track,beat_index,slot_id,storage_key,*,duration_ms=None,**attrs))]
+    #[allow(clippy::too_many_arguments)]
+    fn write_audio<'py>(
+        &self,
+        py: Python<'py>,
+        planet: &str,
+        run_id: &Bound<'py, PyAny>,
+        track: &str,
+        beat_index: &Bound<'py, PyAny>,
+        slot_id: &Bound<'py, PyAny>,
+        storage_key: &Bound<'py, PyAny>,
+        duration_ms: Option<&Bound<'py, PyAny>>,
+        attrs: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        if !matches!(track, "voice" | "voiceover" | "sfx" | "music") {
+            return Err(PyValueError::new_err(format!("audio track 아님: {track}")));
+        }
+        let normalized = crate::track(track);
+        if matches!(normalized, "voiceover" | "sfx") && beat_index.is_none() {
+            return Err(BindingError::new_err(format!(
+                "{normalized} 오디오에 beat_index 없음 (P1 음소거 위험)"
+            )));
+        }
+        authorize("slot", "update", planet)?;
+        let attributes = PyDict::new(py);
+        attributes.set_item("track", normalized)?;
+        attributes.set_item("beat_index", beat_index)?;
+        if let Some(attrs) = attrs {
+            attributes.update(attrs.as_mapping())?;
+        }
+        let fields = PyDict::new(py);
+        fields.set_item("storage_key", storage_key)?;
+        fields.set_item("duration_ms", duration_ms)?;
+        fields.set_item("attributes", attributes)?;
+        let artifact = self.write_artifact(py, planet, run_id, slot_id, Some(&fields))?;
+        self.fill_slot(py, planet, slot_id, &artifact.get_item("id")?)?;
+        Ok(artifact)
+    }
+    #[pyo3(signature=(table,op,planet,payload,*,r#match=None,on_conflict=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn write<'py>(
+        &self,
+        py: Python<'py>,
+        table: &str,
+        op: Option<&str>,
+        planet: &str,
+        payload: &Bound<'py, PyDict>,
+        r#match: Option<&Bound<'py, PyDict>>,
+        on_conflict: Option<&str>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let op = op.unwrap_or("").to_lowercase();
+        if !POLICY.governs(table) {
+            return Err(OwnershipError::new_err(format!("'{table}'는 거버넌스 등록 테이블 아님 — generic write() 거부. SHARED/EXCLUSIVE_TABLES에 등록 후 사용(우회 방지).")));
+        }
+        if op == "update" && !nonempty(r#match) {
+            return Err(PyValueError::new_err(
+                "update는 match 필수 (예: match={\"id\": run_id}) — 무필터 전체갱신 방지",
+            ));
+        }
+        authorize(table, POLICY.write_operation(table, &op), planet)?;
+        self.workspace_filter(
+            py,
+            planet,
+            table,
+            if op == "update" {
+                r#match
+            } else {
+                Some(payload)
+            },
+        )?;
+        crate::query::execute_write(
+            self.client.bind(py),
+            table,
+            &op,
+            payload,
+            r#match,
+            on_conflict,
+        )
+    }
+    #[pyo3(signature=(table,planet,payload,*,r#match=None,match_in=None,or_filter=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn update_where<'py>(
+        &self,
+        py: Python<'py>,
+        table: &str,
+        planet: &str,
+        payload: &Bound<'py, PyDict>,
+        r#match: Option<&Bound<'py, PyDict>>,
+        match_in: Option<&Bound<'py, PyDict>>,
+        or_filter: Option<&str>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        if !nonempty(r#match) && !nonempty(match_in) && or_filter.unwrap_or("").is_empty() {
+            return Err(PyValueError::new_err(
+                "update_where는 match|match_in|or_filter 필수 — 무필터 전체갱신 방지",
+            ));
+        }
+        if !POLICY.governs(table) {
+            return Err(OwnershipError::new_err(format!(
+                "'{table}'는 거버넌스 등록 테이블 아님 — update_where() 거부."
+            )));
+        }
+        authorize(table, "update", planet)?;
+        self.workspace_filter(py, planet, table, r#match)?;
+        let query = self
+            .client
+            .bind(py)
+            .call_method1("table", (table,))?
+            .call_method1("update", (payload,))?;
+        crate::query::execute_scoped(query, r#match, match_in, None, or_filter)
+    }
+    #[pyo3(signature=(table,planet,*,r#match=None,match_in=None,match_lt=None))]
+    fn delete<'py>(
+        &self,
+        py: Python<'py>,
+        table: &str,
+        planet: &str,
+        r#match: Option<&Bound<'py, PyDict>>,
+        match_in: Option<&Bound<'py, PyDict>>,
+        match_lt: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        if !nonempty(r#match) && !nonempty(match_in) && !nonempty(match_lt) {
+            return Err(PyValueError::new_err(
+                "delete는 match|match_in|match_lt 필수 — 무필터 전체삭제 방지",
+            ));
+        }
+        if !POLICY.governs(table) {
+            return Err(OwnershipError::new_err(format!(
+                "'{table}'는 거버넌스 등록 테이블 아님 — delete() 거부."
+            )));
+        }
+        if POLICY.create_only.contains_key(table) {
+            authorize(table, "delete", planet)?;
+        } else if !POLICY.permits(table, "update", planet) {
+            authorize(table, "create", planet)?;
+        }
+        self.workspace_filter(py, planet, table, r#match)?;
+        let query = self
+            .client
+            .bind(py)
+            .call_method1("table", (table,))?
+            .call_method0("delete")?;
+        crate::query::execute_scoped(query, r#match, match_in, match_lt, None)
+    }
+    #[pyo3(signature=(planet,run_id,**fields))]
+    fn update_run<'py>(
+        &self,
+        py: Python<'py>,
+        planet: &str,
+        run_id: &Bound<'py, PyAny>,
+        fields: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.update_id(py, "run", planet, run_id, fields)
+    }
+    #[pyo3(signature=(planet,clip_id,**fields))]
+    fn update_clip<'py>(
+        &self,
+        py: Python<'py>,
+        planet: &str,
+        clip_id: &Bound<'py, PyAny>,
+        fields: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.update_id(py, "clip", planet, clip_id, fields)
+    }
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<DataGovernor>()?;
     m.add("OwnershipError", m.py().get_type::<OwnershipError>())?;
     m.add("BindingError", m.py().get_type::<BindingError>())
+}
+
+#[pymodule(name = "governor")]
+fn governor_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    register(m)
 }
