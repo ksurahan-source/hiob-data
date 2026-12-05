@@ -12,7 +12,7 @@ dev = [
 ]
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=68", "setuptools-rust==1.14.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
@@ -26,3 +26,12 @@ source = ["hiob_data"]
 [tool.coverage.report]
 fail_under = 100
 show_missing = true
+
+[[tool.setuptools-rust.ext-modules]]
+target = "hiob_data.ownership"
+binding = "PyO3"
+features = ["python"]
+args = ["--locked"]
+
+[tool.setuptools.package-data]
+hiob_data = ["ownership_manifest.yaml"]

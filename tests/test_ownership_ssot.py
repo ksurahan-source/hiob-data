@@ -34,10 +34,7 @@ def test_consent_log_python_and_yaml_agree_hermes():
 def test_manifest_exclusive_entries_match_runtime_registry():
     manifest_exclusive = load_ownership_manifest().get("exclusive") or {}
 
-    assert {
-        table: EXCLUSIVE_TABLES.get(table)
-        for table in manifest_exclusive
-    } == manifest_exclusive
+    assert EXCLUSIVE_TABLES == manifest_exclusive
 
 
 def test_ares_script_lifecycle_exclusive_owners_match_python_and_yaml():
