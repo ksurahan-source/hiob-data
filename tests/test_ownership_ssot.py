@@ -88,8 +88,7 @@ def test_revision_registry_allows_only_atropos_create():
 
 
 def test_delete_scanner_detects_delete_ops():
-    from hiob_data.audit_writes import _WRITE_RE
+    from hiob_data.audit_writes import scan_source
 
-    m = _WRITE_RE.search('.table("run").delete()')
-    assert m is not None
-    assert m.group(2) == "delete"
+    violation, = scan_source('.table("run").delete()')
+    assert (violation.table, violation.op) == ("run", "delete")
