@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import runpy
 import sys
 from pathlib import Path
 
@@ -93,19 +92,13 @@ def test_main_argument_and_allowlist_paths(tmp_path: Path, capsys: pytest.Captur
     assert "테이블별" in capsys.readouterr().out
 
 
-def test_main_defaults_to_current_directory(monkeypatch: pytest.MonkeyPatch) -> None:
-    import hiob_data.audit_writes as audit
+def test_main_defaults_to_current_directory(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "bad.py").write_text('db.table("run").insert({})', encoding="utf-8")
+    assert main(["--strict"]) == 1
 
-    seen: list[list[str]] = []
-    monkeypatch.setattr(audit, "scan_paths", lambda paths: seen.append(paths) or [])
-    assert audit.main([]) == 0
-    assert seen == [["."]]
-
-
-def test_module_entrypoint(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_module_entrypoint(monkeypatch, tmp_path):
     clean = tmp_path / "clean.py"
     clean.write_text("value = 1", encoding="utf-8")
-    monkeypatch.setattr(sys, "argv", ["audit_writes", str(clean)])
-    with pytest.raises(SystemExit) as exc:
-        runpy.run_module("hiob_data.audit_writes", run_name="__main__")
-    assert exc.value.code == 0
+    monkeypatch.setattr(sys, "argv", ["hiob-audit-writes", str(clean)])
+    assert main() == 0

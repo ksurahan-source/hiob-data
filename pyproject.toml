@@ -43,7 +43,7 @@ features = ["python"]
 args = ["--locked"]
 
 [[tool.setuptools-rust.ext-modules]]
-target = "hiob_data._audit_native"
+target = "hiob_data.audit_writes"
 binding = "PyO3"
 features = ["python"]
 args = ["--locked"]
