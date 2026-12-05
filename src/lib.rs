@@ -155,5 +155,6 @@ pub mod manifest;
 #[cfg(feature = "python")]
 mod query;
 
+pub mod audit_cli;
 #[cfg(feature = "python")]
 mod governor;

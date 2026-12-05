@@ -3,6 +3,10 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
+#[cfg_attr(
+    feature = "python",
+    pyo3::pyclass(frozen, get_all, eq, module = "hiob_data.audit_writes")
+)]
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Violation {
     pub path: String,
@@ -100,19 +104,106 @@ pub fn scan(text: &str, path: &str) -> Vec<Violation> {
 #[cfg(feature = "python")]
 mod bindings {
     use super::*;
-    use pyo3::prelude::*;
-    #[pyfunction]
+    use pyo3::{prelude::*, types::PyFrozenSet};
+    use std::{
+        collections::HashSet,
+        path::{Path, PathBuf},
+    };
+
+    #[pymethods]
+    impl Violation {
+        #[new]
+        fn new(
+            path: String,
+            line: usize,
+            table: String,
+            op: String,
+            owner_hint: String,
+            snippet: String,
+        ) -> Self {
+            Self {
+                path,
+                line,
+                table,
+                op,
+                owner_hint,
+                snippet,
+            }
+        }
+        fn format(&self) -> String {
+            format!(
+                "{}:{}  .table('{}').{}()  [{}]  {}",
+                self.path, self.line, self.table, self.op, self.owner_hint, self.snippet
+            )
+        }
+    }
+    #[pyfunction(name = "_owner_hint")]
     fn owner_hint(table: &str, op: &str) -> String {
         owner(table, op)
     }
+    #[pyfunction(signature=(text,path="<mem>"))]
+    fn scan_source(text: &str, path: &str) -> Vec<Violation> {
+        scan(text, path)
+    }
     #[pyfunction]
-    fn scan_records<'py>(py: Python<'py>, text: &str, path: &str) -> PyResult<Bound<'py, PyAny>> {
-        Ok(pythonize::pythonize(py, &scan(text, path))?)
+    fn scan_paths(paths: Vec<PathBuf>) -> Vec<Violation> {
+        let mut result = Vec::new();
+        for path in paths {
+            crate::audit_cli::collect(&path, true, &mut result);
+        }
+        result
+    }
+    #[pyfunction]
+    fn load_allowlist(path: PathBuf) -> PyResult<HashSet<String>> {
+        Ok(crate::audit_cli::load_allowlist(Some(&path))?)
+    }
+    #[pyfunction(signature=(v,*,root=None))]
+    fn violation_key(v: &Violation, root: Option<PathBuf>) -> String {
+        let p = Path::new(&v.path);
+        let relative = root
+            .map(|r| {
+                let root = r.canonicalize().unwrap_or(r);
+                let absolute = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+                absolute
+                    .strip_prefix(root)
+                    .map(Path::to_owned)
+                    .unwrap_or_else(|_| p.file_name().unwrap_or_default().into())
+            })
+            .unwrap_or_else(|| p.to_owned());
+        format!("{}:{}:{}:{}", relative.display(), v.line, v.table, v.op)
+    }
+    #[pyfunction(signature=(argv=None))]
+    fn main(py: Python<'_>, argv: Option<Vec<String>>) -> PyResult<u8> {
+        let args = match argv {
+            Some(a) => a,
+            None => py
+                .import("sys")?
+                .getattr("argv")?
+                .extract::<Vec<String>>()?
+                .into_iter()
+                .skip(1)
+                .collect(),
+        };
+        let mut output = Vec::new();
+        let status = crate::audit_cli::run(args.into_iter(), &mut output)?;
+        py.import("sys")?
+            .getattr("stdout")?
+            .call_method1("write", (String::from_utf8_lossy(&output).as_ref(),))?;
+        Ok(status)
     }
     #[pymodule]
-    fn _audit_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    fn audit_writes(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add(
+            "GOVERNED_TABLES",
+            PyFrozenSet::new(m.py(), POLICY.exclusive.keys().chain(POLICY.shared.keys()))?,
+        )?;
+        m.add_class::<Violation>()?;
         m.add_function(wrap_pyfunction!(owner_hint, m)?)?;
-        m.add_function(wrap_pyfunction!(scan_records, m)?)?;
+        m.add_function(wrap_pyfunction!(scan_source, m)?)?;
+        m.add_function(wrap_pyfunction!(scan_paths, m)?)?;
+        m.add_function(wrap_pyfunction!(load_allowlist, m)?)?;
+        m.add_function(wrap_pyfunction!(violation_key, m)?)?;
+        m.add_function(wrap_pyfunction!(main, m)?)?;
         Ok(())
     }
 }
