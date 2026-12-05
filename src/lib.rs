@@ -52,7 +52,7 @@ pub fn track(name: &str) -> &str {
     }
 }
 #[cfg(feature = "python")]
-mod bindings {
+pub(crate) mod bindings {
     use super::*;
     use pyo3::{
         prelude::*,
@@ -74,9 +74,7 @@ mod bindings {
     fn can_write(table: &str, op: Option<&str>, planet: Option<&str>) -> bool {
         POLICY.permits(table, op.unwrap_or(""), planet.unwrap_or(""))
     }
-    #[pymodule]
-    fn ownership(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        crate::governor::register(m)?;
+    pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         let py = m.py();
         m.add("EXCLUSIVE_TABLES", POLICY.exclusive.clone())?;
         let shared = PyDict::new(py);
@@ -158,3 +156,58 @@ mod query;
 pub mod audit_cli;
 #[cfg(feature = "python")]
 mod governor;
+
+#[cfg(feature = "python")]
+#[pyo3::pymodule]
+fn hiob_data(root: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
+    use pyo3::prelude::*;
+    use pyo3::types::PyList;
+    type Register = for<'py> fn(&Bound<'py, PyModule>) -> PyResult<()>;
+    let children: &[(&str, Register, &[&str])] = &[
+        (
+            "governor",
+            governor::register,
+            &["DataGovernor", "OwnershipError", "BindingError"],
+        ),
+        (
+            "ownership",
+            bindings::register,
+            &[
+                "can_write",
+                "SHARED_TABLES",
+                "EXCLUSIVE_TABLES",
+                "normalize_track",
+            ],
+        ),
+        ("ownership_ssot", manifest::bindings::register, &[]),
+        (
+            "audit_writes",
+            audit::bindings::register,
+            &[
+                "GOVERNED_TABLES",
+                "Violation",
+                "scan_source",
+                "scan_paths",
+                "load_allowlist",
+                "violation_key",
+            ],
+        ),
+    ];
+    let py = root.py();
+    let registry = py.import("sys")?.getattr("modules")?;
+    let exports = PyList::empty(py);
+    for &(name, register, public) in children {
+        let full = format!("hiob_data.{name}");
+        let module = PyModule::new(py, &full)?;
+        module.add("__package__", "hiob_data")?;
+        register(&module)?;
+        for &key in public {
+            root.add(key, module.getattr(key)?)?;
+            exports.append(key)?;
+        }
+        registry.set_item(&full, &module)?;
+        root.add(name, module)?;
+    }
+    root.add("__all__", exports)?;
+    root.add("__version__", "0.5.0")
+}

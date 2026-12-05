@@ -20,7 +20,7 @@ pub fn consent_owner(manifest: &Value) -> bool {
     ops.get("create").is_some_and(hermes) && ops.get("update").is_none_or(hermes)
 }
 #[cfg(feature = "python")]
-mod bindings {
+pub(crate) mod bindings {
     use super::*;
     use pyo3::{
         exceptions::{PyAssertionError, PyValueError},
@@ -29,7 +29,7 @@ mod bindings {
     use pythonize::{depythonize, pythonize};
     #[pyfunction]
     fn manifest_path(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-        let source = py.import("hiob_data.ownership_ssot")?.getattr("__file__")?;
+        let source = py.import("hiob_data")?.getattr("__file__")?;
         py.import("pathlib")?
             .getattr("Path")?
             .call1((source,))?
@@ -64,8 +64,7 @@ mod bindings {
         }
         Ok(())
     }
-    #[pymodule]
-    fn ownership_ssot(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(manifest_path, m)?)?;
         m.add_function(wrap_pyfunction!(_minimal_yaml, m)?)?;
         m.add_function(wrap_pyfunction!(load_ownership_manifest, m)?)?;

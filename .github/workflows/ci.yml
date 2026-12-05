@@ -30,11 +30,14 @@ jobs:
       - run: cargo test --locked
       - name: Install locked dependencies
         run: uv sync --frozen --dev
-      - name: Run tests with full branch coverage
-        run: >-
-          uv run --frozen --dev --no-sync python -m pytest tests/ -q
-          --cov=hiob_data --cov-branch --cov-report=term-missing
-          --cov-report=xml:coverage.xml --cov-fail-under=100
+      - name: Test the installed native SDK
+        run: |
+          uv build --wheel
+          uv pip install --python "$(command -v python)" --system dist/*.whl
+          cargo test --locked --features wheel-check --test wheel-contract -- --test-threads=1
+          cargo clippy --locked --all-targets --features python -- -D warnings
+          test -z "$(git ls-files '*.py' '*.pyw' '*.pyi')"
+          unzip -Z1 dist/*.whl | awk '/\.(py|pyi|pyw)$/ { bad=1 } END { exit bad }'
       - name: Audit locked dependencies
         run: |
           audit_requirements="$(mktemp /tmp/hiob-data-audit.XXXXXX)"
