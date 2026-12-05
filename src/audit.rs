@@ -196,6 +196,14 @@ pub(crate) mod bindings {
             "GOVERNED_TABLES",
             PyFrozenSet::new(m.py(), POLICY.exclusive.keys().chain(POLICY.shared.keys()))?,
         )?;
+        let compile = m.py().import("re")?.getattr("compile")?;
+        for (name, pattern) in [
+            ("_WRITE_RE", TABLE_OP.as_str()),
+            ("_TABLE_OPEN_RE", TABLE_END.as_str()),
+            ("_OP_ONLY_RE", OP_START.as_str()),
+        ] {
+            m.add(name, compile.call1((pattern,))?)?;
+        }
         m.add_class::<Violation>()?;
         m.add_function(wrap_pyfunction!(owner_hint, m)?)?;
         m.add_function(wrap_pyfunction!(scan_source, m)?)?;
