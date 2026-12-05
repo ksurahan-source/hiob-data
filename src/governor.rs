@@ -394,7 +394,7 @@ impl DataGovernor {
         fields: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         authorize("capi_sent_events", "create", planet)?;
-        if !pipa_consent.is_truthy()? {
+        if !pipa_consent.is_instance_of::<pyo3::types::PyBool>() || !pipa_consent.is_truthy()? {
             return Err(BindingError::new_err(
                 "PIPA §17 동의 없음 — CAPI 이벤트 전송 불가(법규 위반)",
             ));
