@@ -8,78 +8,14 @@
 """
 from __future__ import annotations
 
-import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from .ownership import EXCLUSIVE_TABLES, SHARED_TABLES
+from ._audit_native import owner_hint as _owner_hint, scan_records
 
 GOVERNED_TABLES: frozenset[str] = frozenset(SHARED_TABLES) | frozenset(EXCLUSIVE_TABLES)
-
-# .table("run").insert(  /  .table('clip').update(  /  .table("hook").upsert(
-# Also: .from("run").insert(  (supabase-js style used in some workers/scripts)
-# B5: 테이블명 캡처를 대소문자·숫자 허용으로 넓혀 .table("Run")류 대소문자 혼용 write도 본다
-# (governed 대조는 .lower()로 정규화 — DB 테이블은 소문자 관례).
-# B6: multi-line `.table("run")\n  .update(` — join next non-empty line when chain incomplete.
-# B7: include .delete() — raw-write scanner previously missed deletes (DB audit FAIL).
-_WRITE_RE = re.compile(
-    r"""\.(?:table|from)\(\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*\)\s*\.\s*(insert|update|upsert|delete)\b"""
-)
-_TABLE_OPEN_RE = re.compile(
-    r"""\.(?:table|from)\(\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*\)\s*$"""
-)
-_OP_ONLY_RE = re.compile(r"""^\s*\.\s*(insert|update|upsert|delete)\b""")
-
-
-def _owner_hint(table: str, op: str) -> str:
-    if table in EXCLUSIVE_TABLES:
-        return f"exclusive→{EXCLUSIVE_TABLES[table]}"
-    rule = SHARED_TABLES.get(table, {})
-    if op == "delete":
-        # delete treated as update-class ownership for shared tables
-        key = "update"
-    else:
-        key = "create" if op in ("insert", "upsert") else "update"
-    owners = ", ".join(sorted(rule.get(key, set()))) or "?"
-    return f"shared {key}→{{{owners}}}"
-
-
-def _violation(path: str, line_number: int, table: str, op: str, snippet: str) -> "Violation":
-    return Violation(path, line_number, table, op, _owner_hint(table, op), snippet[:100])
-
-
-def _direct_violations(line: str, path: str, line_number: int) -> list["Violation"]:
-    violations: list[Violation] = []
-    for match in _WRITE_RE.finditer(line):
-        table, op = match.group(1).lower(), match.group(2)
-        if table in GOVERNED_TABLES:
-            violations.append(_violation(path, line_number, table, op, line.strip()))
-    return violations
-
-
-def _multiline_violation(
-    lines: list[str],
-    index: int,
-    path: str,
-) -> "Violation | None":
-    if index + 1 >= len(lines):
-        return None
-    table_match = _TABLE_OPEN_RE.search(lines[index])
-    operation_match = _OP_ONLY_RE.match(lines[index + 1])
-    if not table_match or not operation_match:
-        return None
-    table = table_match.group(1).lower()
-    if table not in GOVERNED_TABLES:
-        return None
-    operation = operation_match.group(1)
-    snippet = f"{lines[index].strip()} {lines[index + 1].strip()}"
-    return _violation(path, index + 1, table, operation, snippet)
-
-
-def _same_write(left: "Violation", right: "Violation") -> bool:
-    return (left.line, left.table, left.op) == (right.line, right.table, right.op)
-
 
 @dataclass(frozen=True)
 class Violation:
@@ -96,17 +32,7 @@ class Violation:
 
 def scan_source(text: str, path: str = "<mem>") -> list[Violation]:
     """소스 텍스트 → governed 테이블 raw write 위반 목록. governor.py 자체는 제외."""
-    if path.endswith(("governor.py", "ownership.py", "audit_writes.py")):
-        return []  # governor 구현 자신은 정당한 write
-    out: list[Violation] = []
-    lines = text.splitlines()
-    for index, line in enumerate(lines):
-        direct = _direct_violations(line, path, index + 1)
-        out.extend(direct)
-        multiline = _multiline_violation(lines, index, path)
-        if multiline and not any(_same_write(item, multiline) for item in direct):
-            out.append(multiline)
-    return out
+    return [Violation(**row) for row in scan_records(text, path)]
 
 
 def scan_paths(paths: list[str]) -> list[Violation]:

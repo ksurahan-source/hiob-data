@@ -15,6 +15,7 @@ pythonize = ["dep:pythonize"]
 [dependencies]
 pyo3 = { version = "0.27", optional = true, features = ["abi3-py310"] }
 pythonize = { version = "0.27", optional = true }
+regex = "1.13.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.154"
 serde_yaml_ng = "0.10"

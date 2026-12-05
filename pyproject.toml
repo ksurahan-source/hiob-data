@@ -41,3 +41,9 @@ target = "hiob_data.ownership_ssot"
 binding = "PyO3"
 features = ["python"]
 args = ["--locked"]
+
+[[tool.setuptools-rust.ext-modules]]
+target = "hiob_data._audit_native"
+binding = "PyO3"
+features = ["python"]
+args = ["--locked"]

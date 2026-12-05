@@ -133,4 +133,5 @@ mod tests {
         assert_eq!(track("voice"), "voiceover");
     }
 }
+pub mod audit;
 pub mod manifest;

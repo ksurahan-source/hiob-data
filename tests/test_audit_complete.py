@@ -37,37 +37,8 @@ def test_multiline_scanner_non_matches_and_duplicate_guard(monkeypatch: pytest.M
     )
     assert [(item.table, item.op) for item in scan_source(source, "worker.py")] == [("run", "update")]
 
-    import hiob_data.audit_writes as audit
-
-    class _WriteMatch:
-        def group(self, index: int) -> str:
-            return "run" if index == 1 else "update"
-
-    class _TableMatch:
-        def group(self, index: int) -> str:
-            return "run"
-
-    class _OperationMatch:
-        def group(self, index: int) -> str:
-            return "update"
-
-    monkeypatch.setattr(
-        audit,
-        "_WRITE_RE",
-        type("R", (), {"finditer": lambda self, line: [_WriteMatch()] if line == "run" else []})(),
-    )
-    monkeypatch.setattr(
-        audit,
-        "_TABLE_OPEN_RE",
-        type("R", (), {"search": lambda self, line: _TableMatch() if line == "run" else None})(),
-    )
-    monkeypatch.setattr(
-        audit,
-        "_OP_ONLY_RE",
-        type("R", (), {"match": lambda self, line: _OperationMatch() if line == "update" else None})(),
-    )
-    monkeypatch.setattr(audit, "GOVERNED_TABLES", frozenset({"run"}))
-    assert len(audit.scan_source("run\nupdate", "worker.py")) == 1
+    repeated = 'db.table("run").update({}); db.table("run")\n .update({})'
+    assert len(scan_source(repeated, "worker.py")) == 1
 
 
 def test_scan_paths_load_allowlist_and_keys(tmp_path: Path) -> None:
