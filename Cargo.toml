@@ -9,9 +9,12 @@ name = "ownership"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-python = ["dep:pyo3", "pyo3/extension-module"]
+python = ["dep:pyo3", "dep:pythonize", "pyo3/extension-module"]
+pythonize = ["dep:pythonize"]
 
 [dependencies]
 pyo3 = { version = "0.27", optional = true, features = ["abi3-py310"] }
+pythonize = { version = "0.27", optional = true }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.154"
 serde_yaml_ng = "0.10"

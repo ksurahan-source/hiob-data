@@ -8,7 +8,7 @@ capi_sent_events/consent_log/meta_ad_accounts)의 단일 write 권위.
 Phase 0.4 추가:
 - write_reel_metric() — metis 측정 데이터
 - write_capi_event() — hermes CAPI 이벤트(PIPA 동의 검증)
-- write_consent_log() — janus PIPA 동의 기록
+- write_consent_log() — hermes PIPA 동의 기록
 - write_meta_ad_accounts() — hermes 광고계정 레지스트리
 - assert_workspace_access() — 테넌시 검증(Phase 1 전환 준비)
 
