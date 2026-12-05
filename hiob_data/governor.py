@@ -5,7 +5,7 @@ founder "겹치는 것을 관장할 시스템" + red-team "스키마 분할이 �
 결박(P1)을 *write 시점에* 강제. 충돌이 코드→스키마로 새는 것을 봉쇄.
 
 Phase 0.4 업그레이드:
-- consent_log write (janus) — PIPA §17 동의 기록
+- consent_log write (hermes) — PIPA §17 동의 기록
 - meta_ad_accounts write (hermes) — 광고계정 다중테넌트
 - tenancy validation — workspace_id 검증(단일→다중 전환 준비)
 
@@ -18,7 +18,7 @@ from typing import Any, Optional
 from datetime import datetime, timezone
 
 from .ownership import (
-    can_write, normalize_track, BEAT_BOUND_TRACKS, AUDIO_TRACKS,
+    execute_write, write_operation, can_write, normalize_track, BEAT_BOUND_TRACKS, AUDIO_TRACKS,
     CREATE_ONLY_TABLES,
     is_governed_table, TENANCY_TABLES,
 )
@@ -27,12 +27,6 @@ from .ownership import (
 def _tenancy_strict() -> bool:
     """HIOB_TENANCY_STRICT=1|true|yes → Phase 1 테넌시 강제(workspace_id 필수). 기본 off=경고만."""
     return os.environ.get("HIOB_TENANCY_STRICT", "").lower() in ("1", "true", "yes")
-
-
-def _write_operation_key(table: str, op: str) -> str:
-    if table in CREATE_ONLY_TABLES:
-        return "create" if op == "insert" else op
-    return "create" if op in ("insert", "upsert") else "update"
 
 
 def _workspace_for_write(op: str, payload: dict, match: Optional[dict]) -> Any:
@@ -79,29 +73,6 @@ class DataGovernor:
         if not can_write(table, op, planet):
             raise OwnershipError(f"{planet}는 {table}.{op} 권한 없음 (소유권 위반)")
 
-    def _execute_write(
-        self,
-        table: str,
-        op: str,
-        payload: dict,
-        *,
-        match: Optional[dict],
-        on_conflict: Optional[str],
-    ) -> Any:
-        query = self._c.table(table)
-        if op == "insert":
-            return query.insert(payload).execute().data
-        if op == "upsert":
-            query = (
-                query.upsert(payload, on_conflict=on_conflict)
-                if on_conflict
-                else query.upsert(payload)
-            )
-            return query.execute().data
-        if op == "update":
-            return _apply_eq_filters(query.update(payload), match).execute().data
-        raise ValueError(f"알 수 없는 op: {op} (insert|update|upsert)")
-
     def _assert_delete_permission(self, table: str, planet: str) -> None:
         if table in CREATE_ONLY_TABLES:
             self._assert(table, "delete", planet)
@@ -134,7 +105,7 @@ class DataGovernor:
         # B4: update는 match(=WHERE) 필수 — 없으면 무필터 update가 전체 테이블을 덮어씀. fail-loud.
         if op == "update" and not match:
             raise ValueError('update는 match 필수 (예: match={"id": run_id}) — 무필터 전체갱신 방지')
-        self._assert(table, _write_operation_key(table, op), planet)
+        self._assert(table, write_operation(table, op), planet)
         # SEC-4(2026-07-06): 테넌시 민감 테이블에 workspace_id 결박(strict 모드). 기본 off=경고만.
         # op별 소스 분리(적대감사 CRITICAL-1): insert/upsert는 payload가 workspace를 실어야 하고,
         # update는 match(WHERE)가 workspace로 스코프돼야 한다. update의 workspace를 payload로 받으면
@@ -145,11 +116,11 @@ class DataGovernor:
                 _workspace_for_write(op, payload, match),
                 table,
             )
-        return self._execute_write(
-            table,
+        return execute_write(
+            self._c, table,
             op,
             payload,
-            match=match,
+            filters=match,
             on_conflict=on_conflict,
         )
 
@@ -371,10 +342,10 @@ class DataGovernor:
 
     def write_consent_log(self, planet: str, workspace_id: str,
                          user_id: str, consent_type: str, granted: bool, **fields) -> dict:
-        """janus만 → consent_log write. PIPA 동의 기록.
+        """hermes만 → consent_log write. PIPA 동의 기록.
 
         Args:
-            planet: "janus" only
+            planet: "hermes" only
             workspace_id: 워크스페이스 ID (Phase 1.0 tenancy)
             user_id: 동의 대상자 ID
             consent_type: "overseas_transfer", "marketing", "analytics", ...

@@ -21,6 +21,14 @@ impl Policy {
     pub fn governs(&self, table: &str) -> bool {
         self.exclusive.contains_key(table) || self.shared.contains_key(table)
     }
+    pub fn write_operation<'a>(&self, table: &str, op: &'a str) -> &'a str {
+        match op {
+            "insert" => "create",
+            _ if self.create_only.contains_key(table) => op,
+            "upsert" => "create",
+            _ => "update",
+        }
+    }
     pub fn permits(&self, table: &str, op: &str, planet: &str) -> bool {
         let op = op.to_lowercase();
         let planet = planet.to_lowercase();
@@ -57,6 +65,10 @@ mod bindings {
     #[pyfunction]
     fn is_governed_table(table: &str) -> bool {
         POLICY.governs(table)
+    }
+    #[pyfunction]
+    fn write_operation(table: &str, op: &str) -> String {
+        POLICY.write_operation(table, op).into()
     }
     #[pyfunction(signature=(table,op,planet))]
     fn can_write(table: &str, op: Option<&str>, planet: Option<&str>) -> bool {
@@ -103,6 +115,8 @@ mod bindings {
         )?;
         m.add_function(wrap_pyfunction!(normalize_track, m)?)?;
         m.add_function(wrap_pyfunction!(is_governed_table, m)?)?;
+        m.add_function(wrap_pyfunction!(crate::query::execute_write, m)?)?;
+        m.add_function(wrap_pyfunction!(write_operation, m)?)?;
         m.add_function(wrap_pyfunction!(can_write, m)?)?;
         Ok(())
     }
@@ -135,3 +149,6 @@ mod tests {
 }
 pub mod audit;
 pub mod manifest;
+
+#[cfg(feature = "python")]
+mod query;
