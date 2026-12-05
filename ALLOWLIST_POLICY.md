@@ -13,7 +13,7 @@
 
 ```bash
 cd ~/hiob-data
-python3 -m hiob_data.audit_writes --strict --allowlist allowlist_raw_writes.txt \
+cargo run --locked --bin hiob-audit-writes -- --strict --allowlist allowlist_raw_writes.txt \
   --root ~/hiob ~/hiob/apps/modal
 # exit 0 required
 ```
