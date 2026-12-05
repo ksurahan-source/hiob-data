@@ -1,7 +1,6 @@
 """Load ownership_manifest.yaml as SSOT (PRD DATA-01).
 
-Python maps in ownership.py remain runtime; this module verifies/loads the YAML
-authority file so scanners and tests can assert single SSOT.
+The Rust runtime and the installed scanner use the same versioned manifest.
 """
 from __future__ import annotations
 
@@ -10,8 +9,7 @@ from typing import Any
 
 
 def manifest_path() -> Path:
-    # package root / ownership_manifest.yaml
-    return Path(__file__).resolve().parents[1] / "ownership_manifest.yaml"
+    return Path(__file__).with_name("ownership_manifest.yaml")
 
 
 def load_ownership_manifest() -> dict[str, Any]:
@@ -40,6 +38,7 @@ def _minimal_yaml(text: str) -> dict[str, Any]:
         "shared": {},
         "create_only": {},
         "tenancy_required": {},
+        "tenancy_strict": {},
     }
     section = None
     for line in text.splitlines():
@@ -53,8 +52,12 @@ def _minimal_yaml(text: str) -> dict[str, Any]:
             section = "create_only"
         elif line.startswith("tenancy_required:"):
             section = "tenancy_required"
+        elif line.startswith("tenancy_strict:"):
+            section = "tenancy_strict"
+        elif line and not line.startswith((" ", "#")):
+            section = None
         elif (
-            section in {"exclusive", "create_only", "tenancy_required"}
+            section in {"exclusive", "create_only", "tenancy_required", "tenancy_strict"}
             and line.startswith("  ")
             and not line.startswith("    ")
             and ":" in line

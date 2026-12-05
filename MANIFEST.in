@@ -1,0 +1,2 @@
+include Cargo.toml Cargo.lock ownership_manifest.yaml
+recursive-include src *.rs
