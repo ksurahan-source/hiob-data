@@ -241,3 +241,9 @@ def test_delete_capi_pre_sessions_non_owner_blocked():
 def test_delete_requires_scope():
     with pytest.raises(ValueError):
         DataGovernor(FakeClient()).delete("capi_pre_sessions", "hermes")
+
+def test_scoped_update_rejects_an_unregistered_table_before_query():
+    client = FakeClient()
+    with pytest.raises(OwnershipError, match="등록 테이블"):
+        DataGovernor(client).update_where("unregistered", "hermes", {}, match={"id": "row"})
+    assert not client.log

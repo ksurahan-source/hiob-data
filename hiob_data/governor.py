@@ -18,7 +18,7 @@ from typing import Any, Optional
 from datetime import datetime, timezone
 
 from .ownership import (
-    execute_write, write_operation, can_write, normalize_track, BEAT_BOUND_TRACKS, AUDIO_TRACKS,
+    execute_scoped, execute_write, write_operation, can_write, normalize_track, BEAT_BOUND_TRACKS, AUDIO_TRACKS,
     CREATE_ONLY_TABLES,
     is_governed_table, TENANCY_TABLES,
 )
@@ -32,28 +32,6 @@ def _tenancy_strict() -> bool:
 def _workspace_for_write(op: str, payload: dict, match: Optional[dict]) -> Any:
     source = match if op == "update" else payload
     return (source or {}).get("workspace_id")
-
-
-def _apply_eq_filters(query: Any, match: Optional[dict]) -> Any:
-    for column, value in (match or {}).items():
-        query = query.eq(column, value)
-    return query
-
-
-def _apply_scope_filters(
-    query: Any,
-    *,
-    match: Optional[dict],
-    match_in: Optional[dict],
-    match_lt: Optional[dict] = None,
-) -> Any:
-    query = _apply_eq_filters(query, match)
-    for column, values in (match_in or {}).items():
-        normalized = values if isinstance(values, list) else list(values)
-        query = query.in_(column, normalized)
-    for column, value in (match_lt or {}).items():
-        query = query.lt(column, value)
-    return query
 
 
 class OwnershipError(PermissionError):
@@ -142,18 +120,18 @@ class DataGovernor:
         """
         if not match and not match_in and not or_filter:
             raise ValueError("update_where는 match|match_in|or_filter 필수 — 무필터 전체갱신 방지")
+        if not is_governed_table(table):
+            raise OwnershipError(f"'{table}'는 거버넌스 등록 테이블 아님 — update_where() 거부.")
         self._assert(table, "update", planet)
         if table in TENANCY_TABLES:
             ws = (match or {}).get("workspace_id")
             self.assert_workspace_access(planet, ws, table)
-        uq = _apply_scope_filters(
+        return execute_scoped(
             self._c.table(table).update(payload),
-            match=match,
+            filters=match,
             match_in=match_in,
+            or_filter=or_filter,
         )
-        if or_filter:
-            uq = uq.or_(or_filter)
-        return uq.execute().data
 
     def update_run(self, planet: str, run_id: str, **fields) -> Any:
         """run row update by id (athena|hermes|metis|atropos)."""
@@ -187,13 +165,12 @@ class DataGovernor:
         if table in TENANCY_TABLES:
             ws = (match or {}).get("workspace_id")
             self.assert_workspace_access(planet, ws, table)
-        dq = _apply_scope_filters(
+        return execute_scoped(
             self._c.table(table).delete(),
-            match=match,
+            filters=match,
             match_in=match_in,
             match_lt=match_lt,
         )
-        return dq.execute().data
 
     # ── run ──
     def create_run(self, planet: str, fields: dict) -> dict:
@@ -294,6 +271,7 @@ class DataGovernor:
         # ★ P1: beat 결박 트랙은 beat_index 필수 (소유권 검사보다 먼저 = 침묵 원천차단)
         if track_n in BEAT_BOUND_TRACKS and beat_index is None:
             raise BindingError(f"{track_n} 오디오에 beat_index 없음 (P1 음소거 위험)")
+        self._assert("slot", "update", planet)
         art = self.write_artifact(planet, run_id, slot_id, storage_key=storage_key,
                                   duration_ms=duration_ms,
                                   attributes={"track": track_n, "beat_index": beat_index, **attrs})

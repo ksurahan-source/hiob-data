@@ -244,3 +244,11 @@ def test_capi_consent_account_and_brand_voice_paths(monkeypatch: pytest.MonkeyPa
         governor.assert_workspace_access("metis", None, "reel_metrics")
     governor.assert_workspace_access("metis", None, "run")
     governor.assert_workspace_access("metis", "ws-1", "reel_metrics")
+
+
+@pytest.mark.parametrize("planet", ["janus", "atropos"])
+def test_audio_owner_must_be_allowed_to_fill_slot_before_creating_artifact(planet):
+    client = _Client()
+    with pytest.raises(OwnershipError, match="slot"):
+        DataGovernor(client).write_audio(planet, "run", "sfx", 0, "slot", "sample.wav")
+    assert not client.log

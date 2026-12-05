@@ -116,6 +116,7 @@ mod bindings {
         m.add_function(wrap_pyfunction!(normalize_track, m)?)?;
         m.add_function(wrap_pyfunction!(is_governed_table, m)?)?;
         m.add_function(wrap_pyfunction!(crate::query::execute_write, m)?)?;
+        m.add_function(wrap_pyfunction!(crate::query::execute_scoped, m)?)?;
         m.add_function(wrap_pyfunction!(write_operation, m)?)?;
         m.add_function(wrap_pyfunction!(can_write, m)?)?;
         Ok(())
