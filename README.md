@@ -26,5 +26,5 @@ Phase 0.5 — write 권위 + audit + 점진 이관. 검증: FakeClient enforce �
 
 ```bash
 # CI gate (must be zero)
-python -m hiob_data.audit_writes --strict apps/modal/workers apps/modal/app.py
+cargo run --locked --bin hiob-audit-writes -- --strict apps/modal/workers apps/modal/app.py
 ```
