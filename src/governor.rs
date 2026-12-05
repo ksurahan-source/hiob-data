@@ -678,8 +678,3 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("OwnershipError", m.py().get_type::<OwnershipError>())?;
     m.add("BindingError", m.py().get_type::<BindingError>())
 }
-
-#[pymodule(name = "governor")]
-fn governor_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    register(m)
-}

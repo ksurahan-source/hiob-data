@@ -102,7 +102,7 @@ pub fn scan(text: &str, path: &str) -> Vec<Violation> {
     out
 }
 #[cfg(feature = "python")]
-mod bindings {
+pub(crate) mod bindings {
     use super::*;
     use pyo3::{prelude::*, types::PyFrozenSet};
     use std::{
@@ -191,8 +191,7 @@ mod bindings {
             .call_method1("write", (String::from_utf8_lossy(&output).as_ref(),))?;
         Ok(status)
     }
-    #[pymodule]
-    fn audit_writes(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add(
             "GOVERNED_TABLES",
             PyFrozenSet::new(m.py(), POLICY.exclusive.keys().chain(POLICY.shared.keys()))?,

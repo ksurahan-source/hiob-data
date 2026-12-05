@@ -27,29 +27,11 @@ source = ["hiob_data"]
 fail_under = 100
 show_missing = true
 
-[[tool.setuptools-rust.ext-modules]]
-target = "hiob_data.ownership"
-binding = "PyO3"
-features = ["python"]
-args = ["--locked"]
-
 [tool.setuptools.package-data]
 hiob_data = ["ownership_manifest.yaml"]
 
 [[tool.setuptools-rust.ext-modules]]
-target = "hiob_data.ownership_ssot"
-binding = "PyO3"
-features = ["python"]
-args = ["--locked"]
-
-[[tool.setuptools-rust.ext-modules]]
-target = "hiob_data.audit_writes"
-binding = "PyO3"
-features = ["python"]
-args = ["--locked"]
-
-[[tool.setuptools-rust.ext-modules]]
-target = "hiob_data.governor"
+target = "hiob_data.__init__"
 binding = "PyO3"
 features = ["python"]
 args = ["--locked"]
